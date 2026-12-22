@@ -4,7 +4,7 @@ const $ = s => document.querySelector(s);
 const app = $("#app");
 const LOCALE = location.hostname === "127.0.0.1";
 const S = { base: LOCALE ? location.origin : localStorage.base || "", token: localStorage.token || "",
-  media: [], spazio: null, filtro: "tutti", q: "", qv: "", scelti: null, fuori: null, giro: 0 };
+  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, giro: 0 };
 
 /* ---------- piccoli attrezzi ---------- */
 function el(tag, attr = {}, ...figli) {
@@ -39,6 +39,7 @@ function avviso(t) {
   const a = $("#avviso"); a.textContent = t; a.hidden = false;
   clearTimeout(tAvviso); tAvviso = setTimeout(() => a.hidden = true, 2800);
 }
+const quando = t => new Date(t * 1000).toLocaleString("it", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const attendi = ms => new Promise(r => setTimeout(r, ms));
 function byte(n) {
   const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
@@ -48,6 +49,16 @@ function byte(n) {
 const durata = s => s == null ? "" : Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
 async function copia(t) {
   try { await navigator.clipboard.writeText(t); avviso("Copiato"); } catch { avviso("Non riesco a copiare: tieni premuto sul testo"); }
+}
+
+/* Un codice a caso, così il PC riconosce questo telefono anche dopo un nuovo accesso. */
+function dispositivo() {
+  if (!/^[0-9a-f]{32}$/.test(localStorage.dispositivo || ""))
+    localStorage.dispositivo = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, "0")).join("");
+  return localStorage.dispositivo;
+}
+async function modello() {
+  try { return (await navigator.userAgentData.getHighEntropyValues(["model"])).model || ""; } catch { return ""; }
 }
 
 /* ---------- trovare il PC ---------- */
@@ -94,7 +105,7 @@ async function collega() {
   return st.disco ? null : "disco";
 }
 const MOTIVI = {
-  spento: ["Sito staccato", "L'hai spento dal PC. Apri Nuvola sul computer e mettilo su On."],
+  spento: ["Sito off", "Appena torna acceso, la pagina si apre da sola."],
   avvio: ["Si sta accendendo", "Nuvola è aperta sul PC e prepara il collegamento. Può volerci qualche minuto: la pagina si apre da sola."],
   pc: ["Sito staccato", "Il PC non risponde. Controlla che sia acceso, connesso e con Nuvola aperta."],
   disco: ["Disco non collegato", "Il sito è acceso, ma il disco Toshiba non è attaccato al PC."],
@@ -109,7 +120,7 @@ async function verifica() {
   S.fuori = motivo;
   if (motivo !== prima) mostra();
 }
-setInterval(() => { if (!document.hidden && !coda.attivo) verifica(); }, 15000);
+setInterval(() => { if (!document.hidden && !coda.attivo) verifica(); }, 10000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) verifica(); });
 
 async function api(via, { metodo = "GET", corpo, grezzo } = {}) {
@@ -134,6 +145,7 @@ function mostra() {
   if (!S.token) return pEntra();
   const [sez, id] = location.hash.slice(1).split("/");
   if (sez === "foto") return pFoto(id);
+  if (sez === "file") return pFile();
   if (sez === "password") return id === "nuova" ? pModifica() : id ? pVoce(id) : pPassword();
   pHome();
 }
@@ -151,6 +163,7 @@ const vai = h => { location.hash = h; };
 
 function pStaccato(m) {
   const [t, s] = MOTIVI[m];
+  if (m === "spento" || m === "avvio") return app.replaceChildren(el("div", { class: "centro off" }, el("div", { class: "giro" }), el("h1", {}, t), el("p", { class: "quieto" }, s)));
   app.replaceChildren(el("div", { class: "centro" }, el("div", { class: "spina" }), el("h1", {}, t), el("p", { class: "quieto" }, s),
     el("button", { class: "pieno", onclick: async e => { const b = e.target; b.disabled = true; b.textContent = "Controllo…"; await verifica(); b.disabled = false; b.textContent = "Riprova"; } }, "Riprova")));
 }
@@ -160,7 +173,7 @@ function pEntra() {
   const btn = el("button", { class: "pieno", type: "submit" }, "Entra");
   app.replaceChildren(el("form", { class: "centro", onsubmit: async e => {
     e.preventDefault(); if (!inp.value) return; btn.disabled = true; err.textContent = "";
-    try { S.token = (await api("/api/entra", { metodo: "POST", corpo: { password: inp.value } })).token; localStorage.token = S.token; mostra(); }
+    try { S.token = (await api("/api/entra", { metodo: "POST", corpo: { password: inp.value, dispositivo: dispositivo(), modello: await modello() } })).token; localStorage.token = S.token; mostra(); }
     catch (x) { err.textContent = x.message; inp.select(); } finally { btn.disabled = false; }
   } }, el("div", { class: "spina on" }), el("h1", {}, "Nuvola"), el("p", { class: "quieto" }, "Il tuo PC è collegato. Scrivi la password per entrare."), inp, err, btn));
   inp.focus();
@@ -169,7 +182,7 @@ async function pHome() {
   const giro = S.giro;
   const sFoto = el("div", { class: "striscia" }, [0, 1, 2, 3].map(() => el("span")));
   const sPass = el("div", { class: "striscia" }, [0, 1, 2, 3].map(() => el("span")));
-  const nFoto = el("span", { class: "quieto" }, "\u00a0"), nPass = el("span", { class: "quieto" }, "\u00a0"), disco = el("div", { class: "disco" });
+  const nFoto = el("span", { class: "quieto" }, "\u00a0"), nPass = el("span", { class: "quieto" }, "\u00a0"), nFile = el("span", { class: "quieto" }, "\u00a0"), sFile = el("div", { class: "striscia" }, [0, 1, 2, 3].map(() => el("span"))), io = el("div", { class: "io" }), disco = el("div", { class: "disco" });
   app.replaceChildren(
     el("div", { class: "testa" }, el("h1", {}, "Nuvola"), tondo("esci", "Esci", async () => {
       if (!confirm("Vuoi uscire da Nuvola su questo telefono?")) return;
@@ -177,15 +190,25 @@ async function pHome() {
     })),
     el("div", { class: "sezioni" },
       el("button", { class: "sezione", onclick: () => vai("foto") }, sFoto, el("div", {}, el("strong", {}, "Foto e video"), nFoto)),
-      el("button", { class: "sezione", onclick: () => vai("password") }, sPass, el("div", {}, el("strong", {}, "Password"), nPass))), disco);
+      el("button", { class: "sezione", onclick: () => vai("password") }, sPass, el("div", {}, el("strong", {}, "Password"), nPass)),
+      el("button", { class: "sezione", onclick: () => vai("file") }, sFile, el("div", {}, el("strong", {}, "File"), nFile))), disco, io);
   try {
-    const [m, v] = await Promise.all([api("/api/media"), api("/api/voci")]);
+    const [m, v, f3, me] = await Promise.all([api("/api/media"), api("/api/voci"), api("/api/media?filtro=file"), api("/api/io")]);
     if (giro !== S.giro) return;
     const f = m.media.filter(x => x.tipo === "foto").length, w = m.media.length - f;
     nFoto.textContent = m.media.length ? [f && `${f} foto`, w && `${w} video`].filter(Boolean).join(", ") : "Ancora niente";
     nPass.textContent = v.voci.length ? (v.voci.length === 1 ? "1 voce" : v.voci.length + " voci") : "Ancora niente";
     if (m.media.length) sFoto.replaceChildren(...[0, 1, 2, 3].map(i => m.media[i]?.mini ? el("img", { src: S.base + m.media[i].mini, alt: "" }) : el("span")));
     if (v.voci.length) sPass.replaceChildren(...[0, 1, 2, 3].map(i => v.voci[i] ? volto(v.voci[i]) : el("span")));
+    const nf = f3.media.length;
+    nFile.textContent = nf ? nf + " file" : "Ancora niente";
+    if (nf) sFile.replaceChildren(...[0, 1, 2, 3].map(i => el("span", { style: "font-size:13px;font-weight:700" }, f3.media[i] ? estensione(f3.media[i].nome) : "")));
+    io.replaceChildren(el("div", {}, el("h2", {}, me.nome), el("p", { class: "quieto" }, "Il nome che si vede su quello che carichi da qui")),
+      el("button", { class: "lieve", onclick: async () => {
+        const n = prompt("Come si chiama questo dispositivo?", me.nome);
+        if (!n?.trim()) return;
+        try { await api("/api/io", { metodo: "POST", corpo: { nome: n } }); mostra(); } catch (x) { avviso(x.message); }
+      } }, "Cambia"));
     if (m.spazio) {
       const u = m.spazio.totale - m.spazio.libero;
       disco.replaceChildren(el("h2", {}, "Disco Toshiba"), el("div", { class: "barra" }, el("i", { style: `width:${Math.max(1, u / m.spazio.totale * 100)}%` })),
@@ -283,15 +306,18 @@ function visore(id) {
   const rotto = () => scena.replaceChildren(el("p", {}, "Questo formato non si vede nel browser. Puoi scaricarlo con il pulsante qui sotto."));
   scena.append(m.tipo === "video" ? el("video", { src: url, controls: true, playsinline: "", preload: "metadata", poster: m.mini && S.base + m.mini, onerror: rotto })
     : el("img", { src: url, alt: m.nome, onerror: rotto }));
-  let x0 = null;
-  scena.addEventListener("touchstart", e => { x0 = e.touches.length === 1 && (visualViewport?.scale || 1) < 1.05 ? e.touches[0].clientX : null; }, { passive: true });
-  scena.addEventListener("touchend", e => { if (x0 == null) return; const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60) passo(d < 0 ? 1 : -1); x0 = null; }, { passive: true });
+  const tag = [...new Set(m.tag)].slice(0, 5).join(", ");
+  const scorri = el("div", { class: "scorri" }, scena, el("dl", {}, [["Caricata da", m.chi], ["Dispositivo", m.chi_modello], ["Caricata il", quando(m.aggiunto)],
+    ["Scattata il", quando(m.data)], ["Contenuto", tag], ["File", `${m.nome}, ${byte(m.peso)}`]].filter(r => r[1]).flatMap(([k, x]) => [el("dt", {}, k), el("dd", {}, x)])));
+  let x0 = null, y0 = 0;
+  scena.addEventListener("touchstart", e => { x0 = e.touches.length === 1 && (visualViewport?.scale || 1) < 1.05 ? e.touches[0].clientX : null; y0 = e.touches[0].clientY; }, { passive: true });
+  scena.addEventListener("touchend", e => { if (x0 == null) return; const d = e.changedTouches[0].clientX - x0; if (Math.abs(d) > 60 && Math.abs(d) > 1.5 * Math.abs(e.changedTouches[0].clientY - y0)) passo(d < 0 ? 1 : -1); x0 = null; }, { passive: true });
   const fatto = async a => { if (await azione(a, [m.id])) chiudi(); };
   const v = el("div", { class: "visore", role: "dialog", "aria-label": m.nome },
     el("header", {}, tondo("indietro", "Chiudi", chiudi),
-      el("div", {}, el("strong", {}, new Date(m.data * 1000).toLocaleString("it", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })),
-        el("span", {}, [...new Set(m.tag)].slice(0, 4).join(", ") || m.nome)), el("span", { class: "tondo" })),
-    scena,
+      el("div", {}, el("strong", {}, quando(m.data)),
+        el("button", { class: "da", onclick: () => { const giu = scorri.scrollTop > 40; scorri.scrollTo({ top: giu ? 0 : scorri.scrollHeight, behavior: "smooth" }); } }, "Da " + m.chi)), el("span", { class: "tondo" })),
+    scorri,
     el("footer", {}, el("button", { onclick: () => passo(-1), disabled: !i, style: i ? null : "opacity:.35" }, icona("indietro"), "Prima"),
       m.eliminato ? el("button", { onclick: () => fatto("recupera") }, icona("recupera"), "Recupera") : el("a", { href: url + "&scarica", rel: "noopener" }, icona("scarica"), "Scarica"),
       el("button", { onclick: () => fatto(m.eliminato ? "per_sempre" : "elimina") }, icona("cestino"), "Elimina"),
@@ -303,10 +329,37 @@ addEventListener("keydown", e => {
   if (b) document.querySelector(".visore " + b)?.click();
 });
 
+/* ---------- file ---------- */
+const estensione = n => (/\.([a-z0-9]{1,5})$/i.exec(n)?.[1] || "file").toUpperCase();
+let gFile, nFile2 = 0;
+async function pFile() {
+  gFile = el("div");
+  const filtri = el("div", { class: "filtri" }, [["file", "File"], ["file_eliminati", "Eliminati"]].map(([k, n]) =>
+    el("button", { "aria-pressed": String(S.ff === k), onclick: e => { S.ff = k; filtri.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); caricaFile(); } }, n)));
+  app.replaceChildren(el("div", { class: "testa" }, tondo("indietro", "Indietro", () => vai(""), "indietro"), el("h1", {}, "File")), filtri, gFile);
+  barra("Cerca un file", S.qf, q => { S.qf = q; caricaFile(); }, () => $("#scegli-file").click(), "Carica file");
+  await caricaFile();
+}
+async function caricaFile() {
+  if (!gFile?.isConnected) return;
+  const mio = ++nFile2;
+  try {
+    const d = await api(`/api/media?filtro=${S.ff}&q=${encodeURIComponent(S.qf)}`);
+    if (mio !== nFile2) return;
+    if (!d.media.length) return gFile.replaceChildren(el("div", { class: "vuoto" }, el("h2", {}, S.qf ? "Nessun risultato" : S.ff === "file" ? "Ancora niente" : "Nessun file eliminato"),
+      el("p", { class: "quieto" }, S.qf ? `Non ho trovato niente per «${S.qf}».` : S.ff === "file" ? "Tocca + in basso per caricare un file." : "Quello che elimini finisce qui, così puoi recuperarlo.")));
+    const fai = async (a, m) => { if (await azione(a, [m.id])) caricaFile(); };
+    gFile.replaceChildren(el("div", { class: "elenco" }, d.media.map(m => el("div", { class: "voce" }, el("span", { class: "tipo" }, estensione(m.nome)),
+      el("div", {}, el("strong", {}, m.nome), el("span", { class: "quieto" }, `Da ${m.chi}, ${byte(m.peso)}`), el("span", { class: "quieto" }, new Date(m.aggiunto * 1000).toLocaleString("it", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))),
+      m.eliminato ? tondo("recupera", "Recupera " + m.nome, () => fai("recupera", m)) : el("a", { class: "tondo", href: S.base + m.file, "aria-label": "Scarica " + m.nome }, icona("scarica")),
+      tondo("cestino", "Elimina " + m.nome, () => fai(m.eliminato ? "per_sempre" : "elimina", m))))));
+  } catch (x) { if (mio === nFile2 && S.token && !S.fuori) avviso(x.message); }
+}
+
 /* ---------- caricamento ---------- */
 const coda = { file: [], fatti: 0, tot: 0, attivo: false, falliti: [], doppi: 0 };
-$("#scegli").addEventListener("change", e => {
-  coda.file.push(...e.target.files); coda.tot += e.target.files.length; e.target.value = "";
+for (const [id, sezione] of [["#scegli", "foto"], ["#scegli-file", "file"]]) $(id).addEventListener("change", e => {
+  coda.file.push(...[...e.target.files].map(file => ({ file, sezione }))); coda.tot += e.target.files.length; e.target.value = "";
   if (!coda.attivo && coda.file.length) svuota();
 });
 function progresso(nome, quota) {
@@ -325,10 +378,11 @@ async function svuota() {
   coda.attivo = true;
   let schermo; try { schermo = await navigator.wakeLock?.request("screen"); } catch { }
   while (coda.file.length) {
-    const f = coda.file.shift();
-    try { await manda(f); } catch (x) { coda.falliti.push(f.name + ": " + x.message); }
+    const { file: f, sezione } = coda.file.shift();
+    try { await manda(f, sezione); } catch (x) { coda.falliti.push(f.name + ": " + x.message); }
     coda.fatti++;
-    if (gFoto?.isConnected && !S.scelti) await caricaFoto();
+    if (sezione === "file") await caricaFile();
+    else if (gFoto?.isConnected && !S.scelti && !document.querySelector(".visore")) await caricaFoto();
     if (!S.token) { coda.file = []; break; }
   }
   schermo?.release?.();
@@ -338,9 +392,9 @@ async function svuota() {
   else { c.hidden = true; avviso([ok && (ok === 1 ? "1 elemento salvato sul Toshiba" : ok + " elementi salvati sul Toshiba"), coda.doppi && `${coda.doppi} già presenti`].filter(Boolean).join(", ")); }
   Object.assign(coda, { fatti: 0, tot: 0, attivo: false, falliti: [], doppi: 0 });
 }
-async function manda(f) {
+async function manda(f, sezione) {
   progresso(f.name, 0);
-  const { id, pezzo } = await riprova(() => api("/api/carica", { metodo: "POST", corpo: { nome: f.name, peso: f.size, data: f.lastModified } }));
+  const { id, pezzo } = await riprova(() => api("/api/carica", { metodo: "POST", corpo: { nome: f.name, peso: f.size, data: f.lastModified, sezione } }));
   let da = 0;
   while (da < f.size) {
     try { da = (await riprova(() => api(`/api/carica/${id}?da=${da}`, { metodo: "PUT", grezzo: f.slice(da, da + pezzo) }))).ricevuti; }
@@ -349,7 +403,7 @@ async function manda(f) {
   }
   const r = await riprova(() => api(`/api/carica/${id}/fine`, { metodo: "POST" }));
   if (r.doppione) coda.doppi++;
-  if (!r.miniatura && f.type.startsWith("image/")) {   /* es. HEIC: il telefono lo sa leggere, il PC no */
+  if (sezione !== "file" && !r.miniatura && f.type.startsWith("image/")) {   /* es. HEIC: il telefono lo sa leggere, il PC no */
     try { const b = await riduci(f, 480); await api(`/api/media/${r.id}/miniatura`, { metodo: "POST", grezzo: b }); } catch { }
   }
 }
@@ -405,7 +459,7 @@ async function pVoce(id) {
     el("div", { class: "scheda" }, el("div", { class: "capo" }, volto(v, "grande"), el("h1", {}, v.titolo), el("p", { class: "quieto" }, "Modificata il " + new Date(v.modificata * 1000).toLocaleDateString("it", { day: "numeric", month: "long", year: "numeric" }))),
       el("div", { class: "elenco" }, campo("Nome utente", v.utente, tondo("copia", "Copia nome utente", () => copia(v.utente))),
         v.password && campo("Password", seg, tondo("occhio", "Mostra o nascondi", () => { seg.textContent = seg.textContent === pallini ? v.password : pallini; }), tondo("copia", "Copia password", () => copia(v.password))),
-        campo("Sito", link || v.sito), v.note && campo("Note", el("div", { class: "note" }, v.note))),
+        campo("Sito", link || v.sito), v.note && campo("Note", el("div", { class: "note" }, v.note)), campo("Aggiunta da", v.chi)),
       el("button", { class: "lieve rosso", onclick: async () => {
         if (!confirm(`Eliminare «${v.titolo}»? Non si può annullare.`)) return;
         try { await api("/api/voci/" + id, { metodo: "DELETE" }); avviso("Eliminata"); vai("password"); } catch (x) { avviso(x.message); }
