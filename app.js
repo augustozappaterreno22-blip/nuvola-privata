@@ -4,7 +4,7 @@ const $ = s => document.querySelector(s);
 const app = $("#app");
 const LOCALE = location.hostname === "127.0.0.1";
 const S = { base: LOCALE ? location.origin : localStorage.base || "", token: localStorage.token || "",
-  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, lontano: true, giro: 0 };
+  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, lontano: true, attesa: "", errore: "", giro: 0 };
 
 /* ---------- piccoli attrezzi ---------- */
 function el(tag, attr = {}, ...figli) {
@@ -124,12 +124,34 @@ function verifica() {
 const connesso = () => S.lontano ? new Promise(f => attese.push(f)) : null;
 let battito = 0;
 setInterval(() => { battito++; if (!document.hidden && (S.lontano || S.fuori || (!coda.attivo && battito % 3 === 0))) verifica(); }, 5000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) verifica(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) { if (!coda.attivo) via(); } else verifica().then(battiti); });
+
+/* Con il PC lontano si entra subito e la password si controlla appena risponde: fino ad allora non si vede nessun dato. */
+let accesso = null;
+function accedi() {
+  return accesso ||= (async () => {
+    try {
+      S.token = (await api("/api/entra", { metodo: "POST", corpo: { password: S.attesa, dispositivo: dispositivo(), modello: await modello() } })).token;
+      localStorage.token = S.token; S.attesa = "";
+    } catch (x) {
+      if (!x.rete) { S.attesa = ""; S.errore = x.message; mostra(); }
+      throw x;
+    }
+  })().finally(() => accesso = null);
+}
+/* Fa sapere al PC che questo dispositivo è sul sito, e quando se ne va. */
+const battiti = () => { if (S.token && !S.lontano && !S.fuori && !document.hidden) api("/api/io").catch(() => { }); };
+setInterval(battiti, 10000);
+function via() {
+  if (S.token && !S.lontano) fetch(S.base + "/api/io/via", { method: "POST", keepalive: true, headers: { Authorization: "Bearer " + S.token } }).catch(() => { });
+}
+addEventListener("pagehide", via);
 
 async function api(via, { metodo = "GET", corpo, grezzo } = {}) {
   let r;
   for (;;) {
     await connesso();
+    if (!S.token && S.attesa && via !== "/api/entra") await accedi();
     const h = {};
     if (S.token) h.Authorization = "Bearer " + S.token;
     if (corpo) h["Content-Type"] = "application/json";
@@ -152,7 +174,7 @@ function mostra() {
   S.giro++;
   document.querySelectorAll(".visore, .sotto").forEach(e => e.remove());
   if (S.fuori) return pStaccato(S.fuori);
-  if (!S.token) return pEntra();
+  if (!S.token && !S.attesa) return pEntra();
   const [sez, id] = location.hash.slice(1).split("/");
   if (sez === "foto") return pFoto(id);
   if (sez === "file") return pFile();
@@ -181,10 +203,14 @@ function pEntra() {
   const btn = el("button", { class: "pieno", type: "submit" }, "Entra");
   app.replaceChildren(el("form", { class: "centro", onsubmit: async e => {
     e.preventDefault(); if (!inp.value) return; btn.disabled = true; err.textContent = "";
-    const t = setTimeout(() => { btn.textContent = "Entro appena il PC risponde"; }, 2500);
-    try { S.token = (await api("/api/entra", { metodo: "POST", corpo: { password: inp.value, dispositivo: dispositivo(), modello: await modello() } })).token; localStorage.token = S.token; mostra(); }
-    catch (x) { err.textContent = x.message; inp.select(); } finally { clearTimeout(t); btn.disabled = false; btn.textContent = "Entra"; }
+    S.attesa = inp.value;
+    if (S.lontano) { accedi().catch(() => { }); return mostra(); }
+    /* PC vicino: la risposta arriva in un attimo. Se tarda, si entra lo stesso. */
+    const esito = accedi().then(() => "ok", x => x);
+    const x = await Promise.race([esito, attendi(1500)]);
+    if (x === "ok" || x === undefined || x.rete) { if (S.attesa || S.token) mostra(); }
   } }, el("div", { class: "spina on" }), el("h1", {}, "Nuvola"), el("p", { class: "quieto" }, "Scrivi la password per entrare."), inp, err, btn));
+  err.textContent = S.errore; S.errore = "";
   inp.focus();
 }
 async function pHome() {
@@ -195,7 +221,7 @@ async function pHome() {
   app.replaceChildren(
     el("div", { class: "testa" }, el("h1", {}, "Nuvola"), tondo("esci", "Esci", async () => {
       if (!confirm("Vuoi uscire da Nuvola su questo telefono?")) return;
-      if (!S.lontano) await api("/api/esci", { metodo: "POST" }).catch(() => { }); S.token = ""; delete localStorage.token; mostra();
+      if (!S.lontano) await api("/api/esci", { metodo: "POST" }).catch(() => { }); S.token = S.attesa = ""; delete localStorage.token; mostra();
     })),
     el("div", { class: "sezioni" },
       el("button", { class: "sezione", onclick: () => vai("foto") }, sFoto, el("div", {}, el("strong", {}, "Foto e video"), nFoto)),
@@ -373,7 +399,7 @@ for (const [id, sezione] of [["#scegli", "foto"], ["#scegli-file", "file"]]) $(i
 });
 function progresso(nome, quota) {
   const c = $("#caricamenti"); c.hidden = false;
-  c.replaceChildren(el("strong", {}, coda.tot === 1 ? "Carico 1 elemento" : `Carico ${Math.min(coda.fatti + 1, coda.tot)} di ${coda.tot}`), el("div", { class: "quieto" }, S.lontano ? "Parte appena il PC risponde. Tieni aperta la pagina." : nome),
+  c.replaceChildren(el("strong", {}, coda.tot === 1 ? "Carico 1 elemento" : `Carico ${Math.min(coda.fatti + 1, coda.tot)} di ${coda.tot}`), el("div", { class: "quieto" }, S.lontano ? "In attesa. Tieni aperta la pagina." : nome),
     el("div", { class: "barra" }, el("i", { style: `width:${Math.round(quota * 100)}%` })));
 }
 async function riprova(f) {
@@ -392,7 +418,7 @@ async function svuota() {
     coda.fatti++;
     if (sezione === "file") await caricaFile();
     else if (gFoto?.isConnected && !S.scelti && !document.querySelector(".visore")) await caricaFoto();
-    if (!S.token) { coda.file = []; break; }
+    if (!S.token && !S.attesa) { coda.file = []; break; }
   }
   schermo?.release?.();
   const ok = coda.fatti - coda.falliti.length - coda.doppi, c = $("#caricamenti");
