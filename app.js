@@ -83,6 +83,7 @@ async function collega() {
     let s;
     try { s = await segnale(); } catch { return navigator.onLine ? "pc" : "rete"; }
     if (!s) return "pc";
+    if (s.s === "avvio") return "avvio";
     if (s.s !== "on") return "spento";
     if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(s.u)) return "pc";
     S.base = localStorage.base = s.u;
@@ -94,6 +95,7 @@ async function collega() {
 }
 const MOTIVI = {
   spento: ["Sito staccato", "L'hai spento dal PC. Apri Nuvola sul computer e mettilo su On."],
+  avvio: ["Si sta accendendo", "Nuvola è aperta sul PC e prepara il collegamento. Può volerci qualche minuto: la pagina si apre da sola."],
   pc: ["Sito staccato", "Il PC non risponde. Controlla che sia acceso, connesso e con Nuvola aperta."],
   disco: ["Disco non collegato", "Il sito è acceso, ma il disco Toshiba non è attaccato al PC."],
   rete: ["Sei senza connessione", "Controlla il Wi-Fi o i dati del telefono."]
