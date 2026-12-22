@@ -4,7 +4,10 @@ const $ = s => document.querySelector(s);
 const app = $("#app");
 const LOCALE = location.hostname === "127.0.0.1";
 const S = { base: LOCALE ? location.origin : localStorage.base || "", token: localStorage.token || "",
-  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, lontano: true, attesa: "", errore: "", giro: 0 };
+  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, lontano: true, attesa: "", errore: "", bloccato: false, finoA: 0, chiesto: false, ricordo: false, nuova: "", file: [], voci: [], giro: 0 };
+const NOME = "Cloud Tiago";
+/* La pagina aperta: cosa si può selezionare, come si ridisegna e si ricarica, cosa c'è nei 3 puntini. */
+let PG = null;
 
 /* ---------- piccoli attrezzi ---------- */
 function el(tag, attr = {}, ...figli) {
@@ -25,6 +28,7 @@ const DISEGNI = {
   occhio: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6",
   cestino: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13", scarica: "M12 4v11M7 11l5 5 5-5M5 20h14",
   spunta: "M5 13l4 4L19 7", esci: "M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10", dado: "M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5",
+  punti: "M5 12h.01M12 12h.01M19 12h.01", condividi: "M12 15V3M8 7l4-4 4 4M6 11H5v10h14V11h-1", occhioNo: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M4 4l16 16",
   recupera: "M9 7L4 12l5 5M4 12h10a5 5 0 0 1 5 5v2"
 };
 function icona(n) {
@@ -134,14 +138,47 @@ function accedi() {
       S.token = (await api("/api/entra", { metodo: "POST", corpo: { password: S.attesa, dispositivo: dispositivo(), modello: await modello() } })).token;
       localStorage.token = S.token; S.attesa = "";
     } catch (x) {
-      if (!x.rete) { S.attesa = ""; S.errore = x.message; mostra(); }
+      if (!x.rete) {
+        S.attesa = "";
+        if (x.dati?.attesa) S.finoA = Date.now() + x.dati.attesa * 1000;
+        else if (x.dati?.codice !== "bloccato") S.errore = x.message;
+        mostra();
+      }
       throw x;
     }
   })().finally(() => accesso = null);
 }
 /* Fa sapere al PC che questo dispositivo è sul sito, e quando se ne va. */
-const battiti = () => { if (S.token && !S.lontano && !S.fuori && !document.hidden) api("/api/io").catch(() => { }); };
-setInterval(battiti, 10000);
+let batte = false;
+async function battiti() {
+  if (batte || !S.token || S.lontano || S.fuori || S.bloccato || document.hidden) return;
+  batte = true;
+  try { await api("/api/io"); } catch { } finally { batte = false; }
+}
+setInterval(battiti, 3000);
+/* Sulla pagina d'ingresso (o se bloccato) chiede al PC: sono sbloccato? mi hanno dato l'accesso? c'è una password per me? */
+let chiede = false;
+async function controllaAccesso() {
+  if (chiede || S.lontano || S.fuori || S.attesa || document.hidden || !(S.bloccato || !S.token)) return;
+  chiede = true;
+  try {
+    const f = await fetch(S.base + "/api/accesso", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dispositivo: dispositivo(), modello: await modello() }) });
+    if (!f.ok) return;
+    const d = await f.json(), prima = [S.bloccato, S.chiesto, S.nuova].join();
+    if (d.token) { S.token = localStorage.token = d.token; S.bloccato = S.chiesto = false; S.finoA = 0; S.errore = ""; return mostra(); }
+    S.bloccato = !!d.bloccato; S.chiesto = !!d.richiesta; S.nuova = d.password || "";
+    S.finoA = d.attesa ? Date.now() + d.attesa * 1000 : 0; conto();
+    if (prima !== [S.bloccato, S.chiesto, S.nuova].join()) mostra();
+  } catch { } finally { chiede = false; }
+}
+setInterval(controllaAccesso, 3000);
+function conto() {
+  const c = $("#conto"); if (!c) return;
+  const s = Math.max(0, Math.ceil((S.finoA - Date.now()) / 1000)), o = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  c.hidden = !s; $("#entra").disabled = !!s || !!S.attesa;
+  if (s) c.textContent = `Troppi tentativi sbagliati. Riprova tra ${o ? o + ":" + String(m).padStart(2, "0") : m}:${String(s % 60).padStart(2, "0")}`;
+}
+setInterval(conto, 1000);
 function via() {
   if (S.token && !S.lontano) fetch(S.base + "/api/io/via", { method: "POST", keepalive: true, headers: { Authorization: "Bearer " + S.token } }).catch(() => { });
 }
@@ -165,6 +202,7 @@ async function api(via, { metodo = "GET", corpo, grezzo } = {}) {
   const d = await r.json().catch(() => ({}));
   if (r.ok) return d;
   if (d.codice === "accesso") { S.token = ""; delete localStorage.token; mostra(); }
+  if (d.codice === "bloccato") { S.bloccato = true; S.attesa = ""; coda.file = []; mostra(); }
   if (d.codice === "spento" || d.codice === "disco") { S.fuori = d.codice; S.lontano = true; mostra(); }
   throw Object.assign(new Error(d.errore || "Qualcosa non ha funzionato"), { stato: r.status, dati: d });
 }
@@ -172,9 +210,11 @@ async function api(via, { metodo = "GET", corpo, grezzo } = {}) {
 /* ---------- pagine ---------- */
 function mostra() {
   S.giro++;
-  document.querySelectorAll(".visore, .sotto").forEach(e => e.remove());
+  document.querySelectorAll(".visore, .sotto, .velo").forEach(e => e.remove());
+  S.scelti = null; PG = null; document.body.classList.remove("scegli");
   if (S.fuori) return pStaccato(S.fuori);
-  if (!S.token && !S.attesa) return pEntra();
+  if (S.bloccato) return app.replaceChildren(el("div", { class: "centro off" }, el("div", { class: "divieto" }), el("h1", {}, "Bloccato"), el("p", { class: "quieto" }, "Questo dispositivo non può entrare. Solo Tiago può sbloccarlo.")));
+  if (!S.token && !S.attesa) return S.nuova ? pNuova() : S.chiesto && !S.ricordo ? pChiesto() : pEntra();
   const [sez, id] = location.hash.slice(1).split("/");
   if (sez === "foto") return pFoto(id);
   if (sez === "file") return pFile();
@@ -184,7 +224,7 @@ function mostra() {
 let vecchia = location.hash;
 addEventListener("hashchange", () => {
   const [a, b] = [vecchia, location.hash]; vecchia = b;
-  if (a.startsWith("#foto") && b.startsWith("#foto") && !S.fuori && S.token) {   /* il visore non ridisegna la griglia */
+  if (a.startsWith("#foto") && b.startsWith("#foto") && !S.fuori && !S.bloccato && S.token) {   /* il visore non ridisegna la griglia */
     document.querySelectorAll(".visore").forEach(e => e.remove());
     const id = b.split("/")[1]; if (id) visore(id);
     return;
@@ -199,8 +239,11 @@ function pStaccato(m) {
 }
 function pEntra() {
   const err = el("p", { class: "errore", role: "alert" });
-  const inp = el("input", { type: "password", autocomplete: "current-password", inputmode: "numeric", "aria-label": "Password", placeholder: "Password" });
-  const btn = el("button", { class: "pieno", type: "submit" }, "Entra");
+  const inp = el("input", { type: "password", autocomplete: "current-password", autocapitalize: "off", spellcheck: "false", "aria-label": "Password", placeholder: "Password" });
+  const btn = el("button", { class: "pieno", type: "submit", id: "entra" }, "Entra");
+  const occhio = tondo("occhio", "Mostra o nascondi la password", () => {
+    const su = inp.type === "password"; inp.type = su ? "text" : "password"; occhio.replaceChildren(icona(su ? "occhioNo" : "occhio")); inp.focus();
+  }); occhio.type = "button";
   app.replaceChildren(el("form", { class: "centro", onsubmit: async e => {
     e.preventDefault(); if (!inp.value) return; btn.disabled = true; err.textContent = "";
     S.attesa = inp.value;
@@ -209,9 +252,28 @@ function pEntra() {
     const esito = accedi().then(() => "ok", x => x);
     const x = await Promise.race([esito, attendi(1500)]);
     if (x === "ok" || x === undefined || x.rete) { if (S.attesa || S.token) mostra(); }
-  } }, el("div", { class: "spina on" }), el("h1", {}, "Nuvola"), el("p", { class: "quieto" }, "Scrivi la password per entrare."), inp, err, btn));
-  err.textContent = S.errore; S.errore = "";
+  } }, el("div", { class: "spina on" }), el("h1", {}, NOME), el("p", { class: "quieto" }, "Scrivi la password per entrare."), el("div", { class: "pw" }, inp, occhio),
+    err, el("p", { class: "errore", id: "conto", hidden: true, role: "status" }), btn, el("button", { class: "testo-verde", type: "button", onclick: pDimenticata }, "Password dimenticata?")));
+  err.textContent = S.errore; S.errore = ""; conto(); controllaAccesso();
   inp.focus();
+}
+function pDimenticata() {
+  const err = el("p", { class: "errore", role: "alert" }), inp = el("input", { autocomplete: "name", maxlength: "40", "aria-label": "Il tuo nome", placeholder: "Il tuo nome" }), btn = el("button", { class: "pieno", type: "submit" }, "Chiedi a Tiago");
+  app.replaceChildren(el("form", { class: "centro", onsubmit: async e => {
+    e.preventDefault(); if (!inp.value.trim()) return inp.focus();
+    btn.disabled = true; err.textContent = "";
+    try { await api("/api/dimenticata", { metodo: "POST", corpo: { dispositivo: dispositivo(), modello: await modello(), nome: inp.value } }); S.chiesto = true; S.ricordo = false; mostra(); }
+    catch (x) { err.textContent = x.message; btn.disabled = false; }
+  } }, el("h1", {}, "Password dimenticata"), el("p", { class: "quieto" }, "Scrivi chi sei: Tiago riceve la richiesta sul suo PC."), inp, err, btn, el("button", { class: "testo-verde", type: "button", onclick: () => pEntra() }, "Indietro")));
+  inp.focus();
+}
+function pChiesto() {
+  app.replaceChildren(el("div", { class: "centro off" }, el("div", { class: "giro" }), el("h1", {}, "Richiesta inviata"), el("p", { class: "quieto" }, "Tieni aperta questa pagina. Appena Tiago risponde, entri o vedi la tua password nuova."),
+    el("button", { class: "testo-verde", onclick: () => { S.ricordo = true; mostra(); } }, "Mi sono ricordato la password")));
+}
+function pNuova() {
+  app.replaceChildren(el("div", { class: "centro" }, el("h1", {}, "La tua password"), el("p", { class: "quieto" }, "È solo tua. Segnala prima di entrare: poi non si vede più."), el("div", { class: "nuova segreto" }, S.nuova),
+    el("button", { class: "lieve", onclick: () => copia(S.nuova) }, "Copia"), el("button", { class: "pieno", onclick: () => { S.attesa = S.nuova; S.nuova = ""; S.chiesto = false; mostra(); accedi().catch(() => { }); } }, "Entra")));
 }
 async function pHome() {
   const giro = S.giro;
@@ -219,8 +281,8 @@ async function pHome() {
   const sPass = el("div", { class: "striscia" }, [0, 1, 2, 3].map(() => el("span")));
   const nFoto = el("span", { class: "quieto" }, "\u00a0"), nPass = el("span", { class: "quieto" }, "\u00a0"), nFile = el("span", { class: "quieto" }, "\u00a0"), sFile = el("div", { class: "striscia" }, [0, 1, 2, 3].map(() => el("span"))), io = el("div", { class: "io" }), disco = el("div", { class: "disco" });
   app.replaceChildren(
-    el("div", { class: "testa" }, el("h1", {}, "Nuvola"), tondo("esci", "Esci", async () => {
-      if (!confirm("Vuoi uscire da Nuvola su questo telefono?")) return;
+    el("div", { class: "testa" }, el("h1", {}, NOME), tondo("esci", "Esci", async () => {
+      if (!confirm("Vuoi uscire su questo dispositivo?")) return;
       if (!S.lontano) await api("/api/esci", { metodo: "POST" }).catch(() => { }); S.token = S.attesa = ""; delete localStorage.token; mostra();
     })),
     el("div", { class: "sezioni" },
@@ -261,8 +323,67 @@ function barra(segnaposto, valore, cambia, piu, nomePiu) {
   inp.value = valore;
   const x = el("button", { class: "tondo", type: "button", "aria-label": "Cancella ricerca", style: "margin-right:-14px", onclick: () => { inp.value = ""; x.hidden = true; cambia(""); } }, icona("chiudi"));
   x.hidden = !valore;
-  const b = el("div", { class: "sotto" }, el("div", {}, el("div", { class: "cerca" }, icona("cerca"), inp, x), el("button", { class: "piu", "aria-label": nomePiu, onclick: piu }, icona("piu"))));
+  const b = el("div", { class: "sotto", id: "barra" }, el("div", {}, el("div", { class: "cerca" }, icona("cerca"), inp, x), el("button", { class: "piu", "aria-label": nomePiu, onclick: piu }, icona("piu"))));
   document.body.append(b); return b;
+}
+
+/* ---------- selezione, 3 puntini, condivisione ---------- */
+function tastiScelta() {
+  return [el("button", { class: "testo-verde", id: "tutto", hidden: true, onclick: () => { const t = PG.ids(); S.scelti = new Set(t.every(i => S.scelti.has(i)) ? [] : t); PG.disegna(); } }, "Tutto"),
+    el("button", { class: "testo-verde", id: "seleziona", onclick: () => { S.scelti = S.scelti ? null : new Set(); PG.disegna(); } }, "Seleziona")];
+}
+function tocca(c, id) {
+  S.scelti.has(id) ? S.scelti.delete(id) : S.scelti.add(id);
+  c.setAttribute("aria-pressed", String(S.scelti.has(id))); barraScelte();
+}
+function barraScelte() {
+  const b = $("#seleziona"), tutto = $("#tutto"); if (!b || !PG) return;
+  const tutti = PG.ids(), ids = S.scelti ? tutti.filter(i => S.scelti.has(i)) : [], n = ids.length;
+  document.body.classList.toggle("scegli", !!S.scelti);
+  b.textContent = S.scelti ? "Annulla" : "Seleziona"; b.hidden = !tutti.length && !S.scelti;
+  tutto.hidden = !S.scelti || !tutti.length; tutto.textContent = n && n === tutti.length ? "Nessuno" : "Tutto";
+  $("#scelte")?.remove(); const barra = $("#barra"); if (barra) barra.hidden = !!S.scelti;
+  if (!S.scelti) return;
+  const punti = tondo("punti", "Cosa vuoi fare", () => menu(PG.azioni(ids)), "punti"); punti.disabled = !n;
+  document.body.append(el("div", { class: "sotto", id: "scelte" }, el("div", { class: "scelte" },
+    el("span", {}, n ? (n === 1 ? "1 selezionato" : n + " selezionati") : "Tocca quello che vuoi"), punti)));
+}
+function menu(voci) {
+  const v = el("div", { class: "velo", onclick: () => v.remove() }, el("div", { class: "menu", role: "menu" }, voci.map(([nome, ic, fai, rosso]) =>
+    el("button", { role: "menuitem", class: rosso ? "rosso" : "", onclick: fai }, nome, icona(ic)))));
+  document.body.append(v); v.querySelector("button").focus({ preventScroll: true });
+}
+const azioniMedia = lista => ids => lista().find(m => m.id === ids[0])?.eliminato
+  ? [["Recupera", "recupera", () => azione("recupera", ids)], ["Elimina per sempre", "cestino", () => azione("per_sempre", ids), true]]
+  : [["Condividi", "condividi", () => condividi(lista().filter(m => ids.includes(m.id)))],
+    ids.length === 1 && ["Scarica", "scarica", () => { const m = lista().find(m => m.id === ids[0]); location.href = S.base + m.file + "&scarica"; }],
+    ["Elimina", "cestino", () => azione("elimina", ids), true]].filter(Boolean);
+const GENERI = { pdf: "application/pdf", txt: "text/plain", csv: "text/csv", mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", mp4: "video/mp4" };
+/* Prende i file dal PC e apre la finestra di condivisione del telefono, con le app installate. */
+async function condividi(lista) {
+  if (!navigator.canShare) return avviso("Questo browser non sa condividere. Usa Scarica.");
+  if (lista.reduce((s, m) => s + m.peso, 0) > 400e6) return avviso("Sono più di 400 MB: scegline di meno.");
+  const ferma = new AbortController(), testo = el("p", { class: "quieto" }), via = el("button", { class: "pieno", hidden: true }, "Condividi adesso");
+  const chiudi = () => { ferma.abort(); v.remove(); }, v = el("div", { class: "velo" }, el("div", { class: "pannello", role: "dialog", "aria-label": "Condividi" }, el("h2", {}, "Condividi"), testo, via, el("button", { class: "lieve", onclick: chiudi }, "Annulla")));
+  document.body.append(v);
+  try {
+    const files = [];
+    for (const m of lista) {
+      testo.textContent = lista.length === 1 ? "Preparo…" : `Preparo ${files.length + 1} di ${lista.length}`;
+      const f = await fetch(S.base + m.file + "&condividi", { signal: ferma.signal }); if (!f.ok) throw new Error("Non riesco a prendere " + m.nome);
+      const b = await f.blob(), tipo = m.tipo === "file" ? GENERI[estensione(m.nome).toLowerCase()] || "application/octet-stream" : b.type;
+      files.push(new File([b], m.nome, { type: tipo }));
+    }
+    if (!navigator.canShare({ files })) { testo.textContent = "Il telefono non sa condividere questo tipo di file. Scaricalo e mandalo da lì."; return; }
+    const manda = async () => {
+      try { await navigator.share({ files }); chiudi(); S.scelti = null; PG?.disegna(); }
+      catch (x) {
+        if (x.name === "AbortError") return chiudi();
+        testo.textContent = files.length === 1 ? "Pronto." : `${files.length} elementi pronti.`; via.hidden = false;   /* il telefono vuole un tocco fresco */
+      }
+    };
+    via.onclick = manda; await manda();
+  } catch (x) { if (x.name !== "AbortError") { v.remove(); avviso(x instanceof TypeError ? "Connessione persa, riprova" : x.message); } }
 }
 
 /* ---------- foto e video ---------- */
@@ -274,8 +395,9 @@ async function pFoto(id) {
       S.filtro = k; S.scelti = null; filtri.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); caricaFoto();
     } }, n)));
   app.replaceChildren(el("div", { class: "testa" }, tondo("indietro", "Indietro", () => vai(""), "indietro"), el("h1", {}, "Foto e video"),
-    el("button", { class: "testo-verde", id: "seleziona", onclick: () => { S.scelti = S.scelti ? null : new Set(); griglia(); } }, "Seleziona")), filtri, gFoto);
-  barra("Cerca: cane, mare, luglio…", S.q, q => { S.q = q; caricaFoto(); }, () => $("#scegli").click(), "Carica foto o video").id = "barra-foto";
+    tastiScelta()), filtri, gFoto);
+  barra("Cerca: cane, mare, luglio…", S.q, q => { S.q = q; caricaFoto(); }, () => $("#scegli").click(), "Carica foto o video");
+  PG = { ids: () => S.media.map(m => m.id), disegna: griglia, ricarica: caricaFoto, azioni: azioniMedia(() => S.media) };
   await caricaFoto();
   if (id && !document.querySelector(".visore")) visore(id);
 }
@@ -290,7 +412,6 @@ async function caricaFoto() {
 }
 function griglia() {
   if (!gFoto?.isConnected) return;
-  const b = $("#seleziona"); b.textContent = S.scelti ? "Annulla" : "Seleziona"; b.hidden = !S.media.length;
   barraScelte();
   if (!S.media.length) {
     const [t, s] = S.q ? ["Nessun risultato", `Non ho trovato niente per «${S.q}».`] : S.filtro === "eliminati" ? ["Nessun elemento eliminato", "Quello che elimini finisce qui, così puoi recuperarlo."] : ["Ancora niente", "Tocca + in basso per caricare dalla galleria."];
@@ -302,8 +423,7 @@ function griglia() {
     if (k !== mese) { mese = k; g = el("div", { class: "griglia" }); fuori.push(el("h2", { class: "mese" }, k), g); }
     const c = el("button", { class: "casella", "aria-label": m.nome, onclick: () => {
       if (!S.scelti) return vai("foto/" + m.id);
-      S.scelti.has(m.id) ? S.scelti.delete(m.id) : S.scelti.add(m.id);
-      c.setAttribute("aria-pressed", String(S.scelti.has(m.id))); barraScelte();
+      tocca(c, m.id);
     } });
     if (S.scelti) c.setAttribute("aria-pressed", String(S.scelti.has(m.id)));
     if (m.mini) c.append(el("img", { src: S.base + m.mini, alt: "", loading: "lazy", decoding: "async" })); else c.append(el("span", { class: "nome" }, m.nome));
@@ -313,23 +433,12 @@ function griglia() {
   }
   gFoto.replaceChildren(...fuori);
 }
-function barraScelte() {
-  $("#scelte")?.remove();
-  const b = $("#barra-foto"); if (b) b.hidden = !!S.scelti;
-  if (!S.scelti) return;
-  const n = S.scelti.size, ids = () => [...S.scelti];
-  document.body.append(el("div", { class: "sotto", id: "scelte" }, el("div", { class: "scelte" },
-    el("span", {}, n ? (n === 1 ? "1 selezionato" : n + " selezionati") : "Tocca le foto"),
-    S.filtro === "eliminati" ? [el("button", { class: "lieve", disabled: !n, onclick: () => azione("recupera", ids()) }, "Recupera"),
-      el("button", { class: "lieve rosso", disabled: !n, onclick: () => azione("per_sempre", ids()) }, "Elimina")]
-      : el("button", { class: "lieve rosso", disabled: !n, onclick: () => azione("elimina", ids()) }, "Elimina"))));
-}
 async function azione(a, ids) {
   if (a === "per_sempre" && !confirm(`Eliminare per sempre ${ids.length === 1 ? "questo elemento" : ids.length + " elementi"}? Non si può annullare.`)) return false;
   try {
     await api("/api/media/azione", { metodo: "POST", corpo: { azione: a, ids } });
     avviso({ elimina: "Spostato in Eliminati", recupera: "Recuperato", per_sempre: "Eliminato per sempre" }[a]);
-    S.scelti = null; await caricaFoto(); return true;
+    S.scelti = null; await (PG?.ricarica || caricaFoto)(); return true;
   } catch (x) { avviso(x.message); return false; }
 }
 function visore(id) {
@@ -355,6 +464,7 @@ function visore(id) {
     scorri,
     el("footer", {}, el("button", { onclick: () => passo(-1), disabled: !i, style: i ? null : "opacity:.35" }, icona("indietro"), "Prima"),
       m.eliminato ? el("button", { onclick: () => fatto("recupera") }, icona("recupera"), "Recupera") : el("a", { href: url + "&scarica", rel: "noopener" }, icona("scarica"), "Scarica"),
+      !m.eliminato && el("button", { onclick: () => condividi([m]) }, icona("condividi"), "Condividi"),
       el("button", { onclick: () => fatto(m.eliminato ? "per_sempre" : "elimina") }, icona("cestino"), "Elimina"),
       el("button", { onclick: () => passo(1), disabled: i + 1 >= S.media.length, style: i + 1 < S.media.length ? null : "opacity:.35" }, icona("avanti"), "Dopo")));
   document.body.append(v);
@@ -370,8 +480,9 @@ let gFile, nFile2 = 0;
 async function pFile() {
   gFile = el("div");
   const filtri = el("div", { class: "filtri" }, [["file", "File"], ["file_eliminati", "Eliminati"]].map(([k, n]) =>
-    el("button", { "aria-pressed": String(S.ff === k), onclick: e => { S.ff = k; filtri.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); caricaFile(); } }, n)));
-  app.replaceChildren(el("div", { class: "testa" }, tondo("indietro", "Indietro", () => vai(""), "indietro"), el("h1", {}, "File")), filtri, gFile);
+    el("button", { "aria-pressed": String(S.ff === k), onclick: e => { S.ff = k; S.scelti = null; filtri.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget))); caricaFile(); } }, n)));
+  app.replaceChildren(el("div", { class: "testa" }, tondo("indietro", "Indietro", () => vai(""), "indietro"), el("h1", {}, "File"), tastiScelta()), filtri, gFile);
+  S.file = []; PG = { ids: () => S.file.map(m => m.id), disegna: listaFile, ricarica: caricaFile, azioni: azioniMedia(() => S.file) };
   barra("Cerca un file", S.qf, q => { S.qf = q; caricaFile(); }, () => $("#scegli-file").click(), "Carica file");
   await caricaFile();
 }
@@ -381,14 +492,21 @@ async function caricaFile() {
   try {
     const d = await api(`/api/media?filtro=${S.ff}&q=${encodeURIComponent(S.qf)}`);
     if (mio !== nFile2) return;
-    if (!d.media.length) return gFile.replaceChildren(el("div", { class: "vuoto" }, el("h2", {}, S.qf ? "Nessun risultato" : S.ff === "file" ? "Ancora niente" : "Nessun file eliminato"),
-      el("p", { class: "quieto" }, S.qf ? `Non ho trovato niente per «${S.qf}».` : S.ff === "file" ? "Tocca + in basso per caricare un file." : "Quello che elimini finisce qui, così puoi recuperarlo.")));
-    const fai = async (a, m) => { if (await azione(a, [m.id])) caricaFile(); };
-    gFile.replaceChildren(el("div", { class: "elenco" }, d.media.map(m => el("div", { class: "voce" }, el("span", { class: "tipo" }, estensione(m.nome)),
-      el("div", {}, el("strong", {}, m.nome), el("span", { class: "quieto" }, `Da ${m.chi}, ${byte(m.peso)}`), el("span", { class: "quieto" }, new Date(m.aggiunto * 1000).toLocaleString("it", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))),
-      m.eliminato ? tondo("recupera", "Recupera " + m.nome, () => fai("recupera", m)) : el("a", { class: "tondo", href: S.base + m.file, "aria-label": "Scarica " + m.nome }, icona("scarica")),
-      tondo("cestino", "Elimina " + m.nome, () => fai(m.eliminato ? "per_sempre" : "elimina", m))))));
+    S.file = d.media; listaFile();
   } catch (x) { if (mio === nFile2 && S.token && !S.fuori) avviso(x.message); }
+}
+function listaFile() {
+  if (!gFile?.isConnected) return;
+  barraScelte();
+  if (!S.file.length) return gFile.replaceChildren(el("div", { class: "vuoto" }, el("h2", {}, S.qf ? "Nessun risultato" : S.ff === "file" ? "Ancora niente" : "Nessun file eliminato"),
+      el("p", { class: "quieto" }, S.qf ? `Non ho trovato niente per «${S.qf}».` : S.ff === "file" ? "Tocca + in basso per caricare un file." : "Quello che elimini finisce qui, così puoi recuperarlo.")));
+  gFile.replaceChildren(el("div", { class: "elenco" }, S.file.map(m => {
+    const dati = [el("span", { class: "tipo" }, estensione(m.nome)), el("div", {}, el("strong", {}, m.nome), el("span", { class: "quieto" }, `Da ${m.chi}, ${byte(m.peso)}`),
+      el("span", { class: "quieto" }, new Date(m.aggiunto * 1000).toLocaleString("it", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })))];
+    if (S.scelti) { const c = el("button", { class: "voce", "aria-pressed": String(S.scelti.has(m.id)), onclick: () => tocca(c, m.id) }, dati, el("span", { class: "cerchio" }, icona("spunta"))); return c; }
+    return el("div", { class: "voce" }, dati, m.eliminato ? tondo("recupera", "Recupera " + m.nome, () => azione("recupera", [m.id])) : el("a", { class: "tondo", href: S.base + m.file, "aria-label": "Scarica " + m.nome }, icona("scarica")),
+      tondo("punti", "Altro per " + m.nome, () => menu(PG.azioni([m.id]))));
+  })));
 }
 
 /* ---------- caricamento ---------- */
@@ -418,7 +536,7 @@ async function svuota() {
     coda.fatti++;
     if (sezione === "file") await caricaFile();
     else if (gFoto?.isConnected && !S.scelti && !document.querySelector(".visore")) await caricaFoto();
-    if (!S.token && !S.attesa) { coda.file = []; break; }
+    if (S.bloccato || (!S.token && !S.attesa)) { coda.file = []; break; }
   }
   schermo?.release?.();
   const ok = coda.fatti - coda.falliti.length - coda.doppi, c = $("#caricamenti");
@@ -464,22 +582,34 @@ function volto(v, cl = "") {
 }
 async function pPassword() {
   const giro = S.giro, lista = el("div"); let nv = 0;
-  app.replaceChildren(el("div", { class: "testa" }, tondo("indietro", "Indietro", () => vai(""), "indietro"), el("h1", {}, "Password")), lista);
+  app.replaceChildren(el("div", { class: "testa" }, tondo("indietro", "Indietro", () => vai(""), "indietro"), el("h1", {}, "Password"), tastiScelta()), lista);
+  S.voci = [];
   const carica = async () => {
     const mio = ++nv;
     try {
       const { voci } = await api("/api/voci?q=" + encodeURIComponent(S.qv));
       if (giro !== S.giro || mio !== nv) return;
-      if (!voci.length) return lista.replaceChildren(el("div", { class: "vuoto" }, el("h2", {}, S.qv ? "Nessun risultato" : "Ancora niente"), el("p", { class: "quieto" }, S.qv ? `Non ho trovato niente per «${S.qv}».` : "Tocca + in basso per aggiungere la prima voce.")));
-      const fuori = []; let l = "", g;
-      for (const v of voci) {
-        const k = [...v.titolo][0].toUpperCase();
-        if (k !== l) { l = k; g = el("div", { class: "elenco" }); fuori.push(el("p", { class: "lettera" }, k), g); }
-        g.append(el("button", { class: "voce", onclick: () => vai("password/" + v.id) }, volto(v), el("div", {}, el("strong", {}, v.titolo), el("span", { class: "quieto" }, v.utente || v.sito || "")), icona("avanti")));
-      }
-      lista.replaceChildren(...fuori);
+      S.voci = voci; disegna();
     } catch (x) { if (giro === S.giro) avviso(x.message); }
   };
+  const disegna = () => {
+    barraScelte();
+    if (!S.voci.length) return lista.replaceChildren(el("div", { class: "vuoto" }, el("h2", {}, S.qv ? "Nessun risultato" : "Ancora niente"), el("p", { class: "quieto" }, S.qv ? `Non ho trovato niente per «${S.qv}».` : "Tocca + in basso per aggiungere la prima voce.")));
+    const fuori = []; let l = "", g;
+    for (const v of S.voci) {
+      const k = [...v.titolo][0].toUpperCase();
+      if (k !== l) { l = k; g = el("div", { class: "elenco" }); fuori.push(el("p", { class: "lettera" }, k), g); }
+      const c = el("button", { class: "voce", onclick: () => S.scelti ? tocca(c, v.id) : vai("password/" + v.id) }, volto(v), el("div", {}, el("strong", {}, v.titolo), el("span", { class: "quieto" }, v.utente || v.sito || "")), S.scelti ? el("span", { class: "cerchio" }, icona("spunta")) : icona("avanti"));
+      if (S.scelti) c.setAttribute("aria-pressed", String(S.scelti.has(v.id)));
+      g.append(c);
+    }
+    lista.replaceChildren(...fuori);
+  };
+  PG = { ids: () => S.voci.map(v => v.id), disegna, ricarica: carica, azioni: ids => [["Elimina", "cestino", async () => {
+    if (!confirm(`Eliminare per sempre ${ids.length === 1 ? "questa voce" : ids.length + " voci"}? Non si può annullare.`)) return;
+    try { for (const i of ids) await api("/api/voci/" + i, { metodo: "DELETE" }); avviso("Eliminate"); } catch (x) { avviso(x.message); }
+    S.scelti = null; carica();
+  }, true]] };
   barra("Cerca nelle password", S.qv, q => { S.qv = q; carica(); }, () => vai("password/nuova"), "Aggiungi una voce");
   await carica();
 }
