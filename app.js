@@ -4,7 +4,7 @@ const $ = s => document.querySelector(s);
 const app = $("#app");
 const LOCALE = location.hostname === "127.0.0.1";
 const S = { base: LOCALE ? location.origin : localStorage.base || "", token: localStorage.token || "",
-  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, giro: 0 };
+  media: [], spazio: null, filtro: "tutti", q: "", qv: "", qf: "", ff: "file", scelti: null, fuori: null, lontano: true, giro: 0 };
 
 /* ---------- piccoli attrezzi ---------- */
 function el(tag, attr = {}, ...figli) {
@@ -104,36 +104,46 @@ async function collega() {
   if (!st.acceso) return "spento";
   return st.disco ? null : "disco";
 }
+/* Solo due casi chiudono il sito: Off dal PC e disco staccato. Se il PC non risponde ancora, il sito resta
+   aperto e usabile: le richieste aspettano qui e partono da sole appena torna. */
 const MOTIVI = {
   spento: ["Sito off", "Appena torna acceso, la pagina si apre da sola."],
-  avvio: ["Si sta accendendo", "Nuvola è aperta sul PC e prepara il collegamento. Può volerci qualche minuto: la pagina si apre da sola."],
-  pc: ["Sito staccato", "Il PC non risponde. Controlla che sia acceso, connesso e con Nuvola aperta."],
-  disco: ["Disco non collegato", "Il sito è acceso, ma il disco Toshiba non è attaccato al PC."],
-  rete: ["Sei senza connessione", "Controlla il Wi-Fi o i dati del telefono."]
+  disco: ["Disco non collegato", "Attacca il disco Toshiba al PC: la pagina si apre da sola."]
 };
-let controllo = 0;
-async function verifica() {
-  const mio = ++controllo;
-  const motivo = await collega();
-  if (mio !== controllo) return;
-  const prima = S.fuori;
-  S.fuori = motivo;
-  if (motivo !== prima) mostra();
+let controllo = null, attese = [];
+function verifica() {
+  return controllo ||= (async () => {
+    const base = S.base, motivo = await collega(), chiuso = MOTIVI[motivo] ? motivo : null, prima = S.fuori;
+    S.fuori = chiuso;
+    S.lontano = !!motivo;
+    if (chiuso !== prima) mostra();
+    else if (!motivo && base !== S.base && S.token && !document.querySelector("form, .visore") && !S.scelti) mostra();
+    if (!motivo) attese.splice(0).forEach(f => f());
+  })().finally(() => controllo = null);
 }
-setInterval(() => { if (!document.hidden && !coda.attivo) verifica(); }, 10000);
+const connesso = () => S.lontano ? new Promise(f => attese.push(f)) : null;
+let battito = 0;
+setInterval(() => { battito++; if (!document.hidden && (S.lontano || S.fuori || (!coda.attivo && battito % 3 === 0))) verifica(); }, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) verifica(); });
 
 async function api(via, { metodo = "GET", corpo, grezzo } = {}) {
-  const h = {};
-  if (S.token) h.Authorization = "Bearer " + S.token;
-  if (corpo) h["Content-Type"] = "application/json";
   let r;
-  try { r = await fetch(S.base + via, { method: metodo, headers: h, body: grezzo || (corpo && JSON.stringify(corpo)) }); }
-  catch { verifica(); throw Object.assign(new Error("Connessione persa"), { rete: true }); }
+  for (;;) {
+    await connesso();
+    const h = {};
+    if (S.token) h.Authorization = "Bearer " + S.token;
+    if (corpo) h["Content-Type"] = "application/json";
+    try { r = await fetch(S.base + via, { method: metodo, headers: h, body: grezzo || (corpo && JSON.stringify(corpo)) }); break; }
+    catch {
+      S.lontano = true; verifica();
+      if (metodo !== "GET") throw Object.assign(new Error("Connessione persa, riprova"), { rete: true });
+      await attendi(300);
+    }
+  }
   const d = await r.json().catch(() => ({}));
   if (r.ok) return d;
   if (d.codice === "accesso") { S.token = ""; delete localStorage.token; mostra(); }
-  if (d.codice === "spento" || d.codice === "disco") { S.fuori = d.codice; mostra(); }
+  if (d.codice === "spento" || d.codice === "disco") { S.fuori = d.codice; S.lontano = true; mostra(); }
   throw Object.assign(new Error(d.errore || "Qualcosa non ha funzionato"), { stato: r.status, dati: d });
 }
 
@@ -163,9 +173,7 @@ const vai = h => { location.hash = h; };
 
 function pStaccato(m) {
   const [t, s] = MOTIVI[m];
-  if (m === "spento" || m === "avvio") return app.replaceChildren(el("div", { class: "centro off" }, el("div", { class: "giro" }), el("h1", {}, t), el("p", { class: "quieto" }, s)));
-  app.replaceChildren(el("div", { class: "centro" }, el("div", { class: "spina" }), el("h1", {}, t), el("p", { class: "quieto" }, s),
-    el("button", { class: "pieno", onclick: async e => { const b = e.target; b.disabled = true; b.textContent = "Controllo…"; await verifica(); b.disabled = false; b.textContent = "Riprova"; } }, "Riprova")));
+  return app.replaceChildren(el("div", { class: "centro off" }, el("div", { class: "giro" }), el("h1", {}, t), el("p", { class: "quieto" }, s)));
 }
 function pEntra() {
   const err = el("p", { class: "errore", role: "alert" });
@@ -173,9 +181,10 @@ function pEntra() {
   const btn = el("button", { class: "pieno", type: "submit" }, "Entra");
   app.replaceChildren(el("form", { class: "centro", onsubmit: async e => {
     e.preventDefault(); if (!inp.value) return; btn.disabled = true; err.textContent = "";
+    const t = setTimeout(() => { btn.textContent = "Entro appena il PC risponde"; }, 2500);
     try { S.token = (await api("/api/entra", { metodo: "POST", corpo: { password: inp.value, dispositivo: dispositivo(), modello: await modello() } })).token; localStorage.token = S.token; mostra(); }
-    catch (x) { err.textContent = x.message; inp.select(); } finally { btn.disabled = false; }
-  } }, el("div", { class: "spina on" }), el("h1", {}, "Nuvola"), el("p", { class: "quieto" }, "Il tuo PC è collegato. Scrivi la password per entrare."), inp, err, btn));
+    catch (x) { err.textContent = x.message; inp.select(); } finally { clearTimeout(t); btn.disabled = false; btn.textContent = "Entra"; }
+  } }, el("div", { class: "spina on" }), el("h1", {}, "Nuvola"), el("p", { class: "quieto" }, "Scrivi la password per entrare."), inp, err, btn));
   inp.focus();
 }
 async function pHome() {
@@ -186,7 +195,7 @@ async function pHome() {
   app.replaceChildren(
     el("div", { class: "testa" }, el("h1", {}, "Nuvola"), tondo("esci", "Esci", async () => {
       if (!confirm("Vuoi uscire da Nuvola su questo telefono?")) return;
-      await api("/api/esci", { metodo: "POST" }).catch(() => { }); S.token = ""; delete localStorage.token; mostra();
+      if (!S.lontano) await api("/api/esci", { metodo: "POST" }).catch(() => { }); S.token = ""; delete localStorage.token; mostra();
     })),
     el("div", { class: "sezioni" },
       el("button", { class: "sezione", onclick: () => vai("foto") }, sFoto, el("div", {}, el("strong", {}, "Foto e video"), nFoto)),
@@ -364,14 +373,14 @@ for (const [id, sezione] of [["#scegli", "foto"], ["#scegli-file", "file"]]) $(i
 });
 function progresso(nome, quota) {
   const c = $("#caricamenti"); c.hidden = false;
-  c.replaceChildren(el("strong", {}, coda.tot === 1 ? "Carico 1 elemento" : `Carico ${Math.min(coda.fatti + 1, coda.tot)} di ${coda.tot}`), el("div", { class: "quieto" }, nome),
+  c.replaceChildren(el("strong", {}, coda.tot === 1 ? "Carico 1 elemento" : `Carico ${Math.min(coda.fatti + 1, coda.tot)} di ${coda.tot}`), el("div", { class: "quieto" }, S.lontano ? "Parte appena il PC risponde. Tieni aperta la pagina." : nome),
     el("div", { class: "barra" }, el("i", { style: `width:${Math.round(quota * 100)}%` })));
 }
 async function riprova(f) {
   /* La rete del telefono va e viene: insiste per circa due minuti. */
   for (let n = 0; ; n++) {
     try { return await f(); }
-    catch (x) { if (!x.rete || n >= 12) throw x; await attendi(Math.min(1000 * 2 ** n, 12000)); await collega(); }
+    catch (x) { if (!x.rete || n >= 12) throw x; await attendi(Math.min(1000 * 2 ** n, 12000)); await verifica(); }
   }
 }
 async function svuota() {
@@ -394,6 +403,7 @@ async function svuota() {
 }
 async function manda(f, sezione) {
   progresso(f.name, 0);
+  if (S.lontano) { await connesso(); progresso(f.name, 0); }
   const { id, pezzo } = await riprova(() => api("/api/carica", { metodo: "POST", corpo: { nome: f.name, peso: f.size, data: f.lastModified, sezione } }));
   let da = 0;
   while (da < f.size) {
@@ -495,6 +505,5 @@ function pModifica(v = { titolo: "", utente: "", password: "", sito: "", note: "
 }
 
 /* ---------- via ---------- */
-app.replaceChildren(el("div", { class: "centro" }, el("div", { class: "spina cerca" }), el("h1", {}, "Nuvola"), el("p", { class: "quieto" }, "Cerco il tuo PC…")));
-S.fuori = undefined;
+mostra();
 verifica();
