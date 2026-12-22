@@ -1,0 +1,1 @@
+window.NUVOLA = {"canale": "nv-2312eda8d55396ffaefd875d0d0fe5b0", "chiave": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiraBSrfxb8vayQTyJZ7G3utMd8CP6LR+Pb+OvvQk0LrIxeivQZ5mZbfDj5wx4IEguaQRYA/uEn0U57g/qyEtKA=="};

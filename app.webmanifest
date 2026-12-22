@@ -1,0 +1,9 @@
+{
+  "name": "Nuvola",
+  "short_name": "Nuvola",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0F1311",
+  "theme_color": "#0F1311",
+  "icons": [{ "src": "icona.png", "sizes": "512x512", "type": "image/png" }]
+}

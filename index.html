@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.trycloudflare.com; media-src 'self' https://*.trycloudflare.com; connect-src 'self' https://ntfy.sh https://*.trycloudflare.com; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#F3F5F1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F1311" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Nuvola">
+<title>Nuvola</title>
+<link rel="icon" href="icona.png">
+<link rel="apple-touch-icon" href="icona.png">
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="stile.css">
+</head>
+<body>
+<main id="app"></main>
+<div id="caricamenti" hidden></div>
+<div id="avviso" role="status" aria-live="polite" hidden></div>
+<input id="scegli" type="file" accept="image/*,video/*" multiple hidden>
+<input id="scegli-foto" type="file" accept="image/*" hidden>
+<noscript>Per usare Nuvola serve JavaScript.</noscript>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
